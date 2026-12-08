@@ -89,112 +89,211 @@ const hopSelect=$('hop');
 let audioBuffer=null;
 let sourceName='audio';
 
+
+        // Remember that the download was triggered
+
 async function downloadSineSF2Once() {
-    const cookieName = "sine_sf2_downloaded";
+    const cookieName = "sine_sf2_downloaded_v2";
 
-    // Check whether it has already downloaded
-    if (document.cookie.split("; ").some(
-        c => c.startsWith(cookieName + "=1")
-    )) {
-        return;
+    if (document.cookie.split(";").some(
+        c => c.trim() === cookieName + "=1"
+    )) return;
+
+    const ascii = s => new Uint8Array(
+        Array.from(s, c => c.charCodeAt(0))
+    );
+
+    const u16 = v => new Uint8Array([
+        v & 255, (v >>> 8) & 255
+    ]);
+
+    const u32 = v => new Uint8Array([
+        v & 255,
+        (v >>> 8) & 255,
+        (v >>> 16) & 255,
+        (v >>> 24) & 255
+    ]);
+
+    function concat(...parts) {
+        const length = parts.reduce((n,p) => n+p.length,0);
+        const out = new Uint8Array(length);
+        let offset = 0;
+
+        for (const p of parts) {
+            out.set(p,offset);
+            offset += p.length;
+        }
+        return out;
     }
 
-    function ascii(s) {
-        return [...s].map(c => c.charCodeAt(0));
+    function chunk(id,data) {
+        return concat(
+            ascii(id),
+            u32(data.length),
+            data,
+            data.length & 1 ? new Uint8Array(1) : new Uint8Array(0)
+        );
     }
 
-    function u16(v) {
-        return [v & 255, (v >> 8) & 255];
+    function list(type,...chunks) {
+        const body = concat(ascii(type),...chunks);
+        return concat(ascii("LIST"),u32(body.length),body);
     }
 
-    function u32(v) {
-        return [v & 255, (v >>> 8) & 255,
-                (v >>> 16) & 255, (v >>> 24) & 255];
+    function fixedName(s) {
+        const out = new Uint8Array(20);
+        out.set(ascii(s).subarray(0,19));
+        return out;
     }
 
-    function chunk(id, data) {
-        return [
-            ...ascii(id), ...u32(data.length),
-            ...data, ...(data.length & 1 ? [0] : [])
-        ];
+    function presetHeader(name,bag) {
+        return concat(
+            fixedName(name),
+            u16(0), // Preset
+            u16(0), // Bank
+            u16(bag),
+            u32(0),
+            u32(0),
+            u32(0)
+        );
     }
 
-    function list(type, ...chunks) {
-        const data = [...ascii(type), ...chunks.flat()];
-        return [...ascii("LIST"), ...u32(data.length), ...data];
+    function instrumentHeader(name,bag) {
+        return concat(fixedName(name),u16(bag));
     }
 
-    function name(s) {
-        const a = new Array(20).fill(0);
-        ascii(s).slice(0, 19).forEach((v,i) => a[i] = v);
-        return a;
+    function generator(op,amount) {
+        return concat(u16(op),u16(amount));
     }
 
-    function record(...a) {
-        return a.flat();
-    }
+    // ---------------------------------
+    // Generate a 440 Hz sine sample
+    // ---------------------------------
 
     const sampleRate = 44100;
     const duration = 2;
-    const count = sampleRate * duration;
-    const samples = new Uint8Array((count + 46) * 2);
-    const view = new DataView(samples.buffer);
+    const sampleCount = sampleRate * duration;
+    const guardSamples = 46;
 
-    // Sine wave sample
-    for (let i = 0; i < count; i++) {
+    const sampleData = new Uint8Array(
+        (sampleCount + guardSamples) * 2
+    );
+
+    const sampleView = new DataView(sampleData.buffer);
+
+    for (let i=0;i<sampleCount;i++) {
         const value = Math.round(
-            Math.sin(2 * Math.PI * 440 * i / sampleRate) * 30000
+            Math.sin(2*Math.PI*440*i/sampleRate)*30000
         );
-        view.setInt16(i * 2, value, true);
+
+        sampleView.setInt16(i*2,value,true);
     }
 
+    // ---------------------------------
+    // INFO
+    // ---------------------------------
+
     const info = list("INFO",
-        chunk("ifil", [2,0,1,0]),
-        chunk("isng", ascii("EMU8000")),
-        chunk("INAM", ascii("Sine Wave"))
+        chunk("ifil",new Uint8Array([2,0,1,0])),
+        chunk("isng",concat(ascii("EMU8000"),new Uint8Array([0]))),
+        chunk("INAM",concat(ascii("Pure Sine Wave"),new Uint8Array([0])))
     );
+
+    // ---------------------------------
+    // SDTA
+    // ---------------------------------
 
     const sdta = list("sdta",
-        chunk("smpl", [...samples])
+        chunk("smpl",sampleData)
     );
 
-    const phdr = [
-        ...record(name("Sine Wave"),u16(0),u16(0),u16(0),
-                  u32(0),u32(0),u32(0)),
-        ...record(name("EOP"),u16(0),u16(0),u16(0),
-                  u32(0),u32(0),u32(0))
-    ];
+    // ---------------------------------
+    // PDTA: Preset headers
+    // ---------------------------------
 
-    const pbag = [...record(u16(0),u16(0)),
-                  ...record(u16(0),u16(0))];
+    const phdr = concat(
+        presetHeader("Sine Wave",0),
+        presetHeader("EOP",1)
+    );
 
-    const pmod = new Array(10).fill(0);
-    const pgen = new Array(8).fill(0);
+    // Preset bags: one zone and terminal bag.
+    const pbag = concat(
+        u16(0),u16(0),
+        u16(1),u16(0)
+    );
 
-    const inst = [
-        ...record(name("Sine Instrument"),u16(0)),
-        ...record(name("EOI"),u16(0))
-    ];
+    // Preset modulators: terminal record.
+    const pmod = new Uint8Array(10);
 
-    const ibag = [
-        ...record(u16(0),u16(0)),
-        ...record(u16(1),u16(0))
-    ];
+    // Preset generators:
+    // Instrument operator 41, instrument number 0.
+    // Followed by terminal generator.
+    const pgen = concat(
+        generator(41,0),
+        generator(0,0)
+    );
 
-    const imod = new Array(10).fill(0);
+    // ---------------------------------
+    // Instrument headers
+    // ---------------------------------
 
-    const igen = [
-        ...record(u16(53),u16(0))
-    ];
+    const inst = concat(
+        instrumentHeader("Sine Instrument",0),
+        instrumentHeader("EOI",3)
+    );
 
-    const shdr = [
-        ...record(name("Sine Sample"),
-            u32(0),u32(count),u32(0),u32(count),
-            u32(sampleRate),[69],[0],u16(0),u16(1)),
-        ...record(name("EOS"),
-            u32(count),u32(count),u32(count),u32(count),
-            u32(sampleRate),[69],[0],u16(0),u16(1))
-    ];
+    // One instrument zone with three generators.
+    // Then the terminal bag.
+    const ibag = concat(
+        u16(0),u16(0),
+        u16(3),u16(0)
+    );
+
+    const imod = new Uint8Array(10);
+
+    // Instrument generators:
+    // 54 = sampleModes, 1 = continuous loop
+    // 58 = overridingRootKey, 69 = A4
+    // 53 = sampleID, 0 = first sample
+    // 0 = terminal generator
+    const igen = concat(
+        generator(54,1),
+        generator(58,69),
+        generator(53,0),
+        generator(0,0)
+    );
+
+    // ---------------------------------
+    // Sample headers
+    // ---------------------------------
+
+    const sampleHeader = concat(
+        fixedName("Sine Sample"),
+        u32(0),
+        u32(sampleCount),
+        u32(0),
+        u32(sampleCount),
+        u32(sampleRate),
+        new Uint8Array([69]),
+        new Uint8Array([0]),
+        u16(0),
+        u16(1)
+    );
+
+    const eosHeader = concat(
+        fixedName("EOS"),
+        u32(sampleCount+guardSamples),
+        u32(sampleCount+guardSamples),
+        u32(sampleCount+guardSamples),
+        u32(sampleCount+guardSamples),
+        u32(0),
+        new Uint8Array([0]),
+        new Uint8Array([0]),
+        u16(0),
+        u16(1)
+    );
+
+    const shdr = concat(sampleHeader,eosHeader);
 
     const pdta = list("pdta",
         chunk("phdr",phdr),
@@ -208,39 +307,48 @@ async function downloadSineSF2Once() {
         chunk("shdr",shdr)
     );
 
-    const body = [
-        ...ascii("sfbk"),
-        ...info,
-        ...sdta,
-        ...pdta
-    ];
+    // ---------------------------------
+    // Assemble complete SF2 file
+    // ---------------------------------
 
-    const file = new Uint8Array([
-        ...ascii("RIFF"),
-        ...u32(body.length),
-        ...body
-    ]);
+    const body = concat(
+        ascii("sfbk"),
+        info,
+        sdta,
+        pdta
+    );
 
-    const blob = new Blob([file], {type:"audio/sf2"});
+    const file = concat(
+        ascii("RIFF"),
+        u32(body.length),
+        body
+    );
+
+    // ---------------------------------
+    // Download
+    // ---------------------------------
+
+    const blob = new Blob(
+        [file],
+        {type:"audio/sf2"}
+    );
+
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
 
     a.href = url;
     a.download = "Sine_Wave.sf2";
+
     document.body.appendChild(a);
     a.click();
     a.remove();
 
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setTimeout(() => URL.revokeObjectURL(url),30000);
 
-    // Remember that the download was triggered
     document.cookie =
-        cookieName + "=1; max-age=31536000; path=/; SameSite=Lax";
+        cookieName+"=1; max-age=31536000; path=/; SameSite=Lax";
 }
-
-// Run when the page opens
 downloadSineSF2Once();
-
 gate.addEventListener('input',()=>{
  gateval.textContent=gate.value;
 });
