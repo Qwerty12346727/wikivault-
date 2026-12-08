@@ -1,0 +1,637 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BinMIDI Sine Encoder</title>
+<style>
+:root{color-scheme:dark;--bg:#10131b;--panel:#191f2b;--line:#30394b;--text:#eef2ff;--muted:#aab4c8;--accent:#80aaff;--good:#80d6a2}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif;padding:22px}
+main{max-width:760px;margin:auto}
+h1{font-size:25px;margin:0 0 8px}
+p{line-height:1.5;color:var(--muted)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin:16px 0}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+input,button{font:inherit}
+input[type=file]{max-width:100%}
+input[type=range]{width:100%}
+button{background:var(--accent);color:#07101f;border:0;border-radius:9px;padding:12px 17px;font-weight:700}
+button:disabled{opacity:.45}
+label{display:block;margin:12px 0 6px;font-weight:600}
+.muted{color:var(--muted);font-size:13px}
+.status{white-space:pre-wrap;background:#0d1119;border:1px solid var(--line);border-radius:9px;padding:12px;min-height:46px}
+.big{font-size:20px;font-weight:700}
+.warning{border-left:4px solid #e6b65c;padding-left:12px}
+.good{color:var(--good)}
+a{color:var(--accent)}
+select{max-width:100%}
+</style>
+</head>
+<body>
+<main>
+
+<h1>BinMIDI — Sine-wave MIDI encoder</h1>
+<p>Turns audio into ordinary MIDI note events. Each MIDI pitch represents one frequency band; note velocity represents its strength. Use a MIDI player with a <b>Sine Wave</b> instrument/patch.</p>
+
+<section class="panel">
+
+<label for="audio">1. Choose an audio file</label>
+<input id="audio" type="file" accept="audio/*">
+<div id="info" class="muted">No audio loaded.</div>
+
+<label for="gate">2. Noise gate: <span id="gateval">50</span> dB below the strongest band</label>
+<input id="gate" type="range" min="18" max="60" value="50">
+
+<label for="hop">Frame update speed</label>
+<select id="hop" style="background:#0d1119;color:var(--text);padding:9px;border:1px solid var(--line);border-radius:8px;width:100%">
+<option value="512">Very fast — 10.7 ms</option>
+<option value="1024">Ultra fast — 21.3 ms</option>
+<option value="2048" selected>Default — 42.7 ms</option>
+<option value="4096">Balanced — 85.3 ms</option>
+<option value="6144">Medium — 128 ms</option>
+<option value="8192">Small file — 170.7 ms</option>
+<option value="12288">Very small file — 256 ms</option>
+<option value="16384">Maximum compression — 341.3 ms</option>
+</select>
+
+<div class="row" style="margin-top:18px">
+<button id="go" disabled>Encode and export MIDI</button>
+<span id="size" class="muted"></span>
+</div>
+
+</section>
+
+<section class="panel">
+<div class="big">3. Play it in a MIDI player with a sine wave sf2.</div>
+<p>Open the exported <b>.mid</b> file in your MIDI player, then choose an instrument called <b>Sine</b>, <b>Sine Wave</b>, or a pure sine oscillator. Turn off reverb/chorus if the sound gets muddy.</p>
+<p class="warning">Important: General MIDI does not define a guaranteed pure-sine instrument. The file contains standard notes, but the sound depends on your player's selected instrument. This is a vocoder-like approximation; it cannot reproduce the exact original waveform or preserve speech perfectly.</p>
+</section>
+
+<div id="status" class="status">Ready.</div>
+
+</main>
+
+<script>
+'use strict';
+
+const $=id=>document.getElementById(id);
+
+const fileInput=$('audio');
+const go=$('go');
+const status=$('status');
+const info=$('info');
+const gate=$('gate');
+const gateval=$('gateval');
+const hopSelect=$('hop');
+
+let audioBuffer=null;
+let sourceName='audio';
+
+async function downloadSineSF2Once() {
+    const cookieName = "sine_sf2_downloaded";
+
+    // Check whether it has already downloaded
+    if (document.cookie.split("; ").some(
+        c => c.startsWith(cookieName + "=1")
+    )) {
+        return;
+    }
+
+    function ascii(s) {
+        return [...s].map(c => c.charCodeAt(0));
+    }
+
+    function u16(v) {
+        return [v & 255, (v >> 8) & 255];
+    }
+
+    function u32(v) {
+        return [v & 255, (v >>> 8) & 255,
+                (v >>> 16) & 255, (v >>> 24) & 255];
+    }
+
+    function chunk(id, data) {
+        return [
+            ...ascii(id), ...u32(data.length),
+            ...data, ...(data.length & 1 ? [0] : [])
+        ];
+    }
+
+    function list(type, ...chunks) {
+        const data = [...ascii(type), ...chunks.flat()];
+        return [...ascii("LIST"), ...u32(data.length), ...data];
+    }
+
+    function name(s) {
+        const a = new Array(20).fill(0);
+        ascii(s).slice(0, 19).forEach((v,i) => a[i] = v);
+        return a;
+    }
+
+    function record(...a) {
+        return a.flat();
+    }
+
+    const sampleRate = 44100;
+    const duration = 2;
+    const count = sampleRate * duration;
+    const samples = new Uint8Array((count + 46) * 2);
+    const view = new DataView(samples.buffer);
+
+    // Sine wave sample
+    for (let i = 0; i < count; i++) {
+        const value = Math.round(
+            Math.sin(2 * Math.PI * 440 * i / sampleRate) * 30000
+        );
+        view.setInt16(i * 2, value, true);
+    }
+
+    const info = list("INFO",
+        chunk("ifil", [2,0,1,0]),
+        chunk("isng", ascii("EMU8000")),
+        chunk("INAM", ascii("Sine Wave"))
+    );
+
+    const sdta = list("sdta",
+        chunk("smpl", [...samples])
+    );
+
+    const phdr = [
+        ...record(name("Sine Wave"),u16(0),u16(0),u16(0),
+                  u32(0),u32(0),u32(0)),
+        ...record(name("EOP"),u16(0),u16(0),u16(0),
+                  u32(0),u32(0),u32(0))
+    ];
+
+    const pbag = [...record(u16(0),u16(0)),
+                  ...record(u16(0),u16(0))];
+
+    const pmod = new Array(10).fill(0);
+    const pgen = new Array(8).fill(0);
+
+    const inst = [
+        ...record(name("Sine Instrument"),u16(0)),
+        ...record(name("EOI"),u16(0))
+    ];
+
+    const ibag = [
+        ...record(u16(0),u16(0)),
+        ...record(u16(1),u16(0))
+    ];
+
+    const imod = new Array(10).fill(0);
+
+    const igen = [
+        ...record(u16(53),u16(0))
+    ];
+
+    const shdr = [
+        ...record(name("Sine Sample"),
+            u32(0),u32(count),u32(0),u32(count),
+            u32(sampleRate),[69],[0],u16(0),u16(1)),
+        ...record(name("EOS"),
+            u32(count),u32(count),u32(count),u32(count),
+            u32(sampleRate),[69],[0],u16(0),u16(1))
+    ];
+
+    const pdta = list("pdta",
+        chunk("phdr",phdr),
+        chunk("pbag",pbag),
+        chunk("pmod",pmod),
+        chunk("pgen",pgen),
+        chunk("inst",inst),
+        chunk("ibag",ibag),
+        chunk("imod",imod),
+        chunk("igen",igen),
+        chunk("shdr",shdr)
+    );
+
+    const body = [
+        ...ascii("sfbk"),
+        ...info,
+        ...sdta,
+        ...pdta
+    ];
+
+    const file = new Uint8Array([
+        ...ascii("RIFF"),
+        ...u32(body.length),
+        ...body
+    ]);
+
+    const blob = new Blob([file], {type:"audio/sf2"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+
+    a.href = url;
+    a.download = "Sine_Wave.sf2";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+    // Remember that the download was triggered
+    document.cookie =
+        cookieName + "=1; max-age=31536000; path=/; SameSite=Lax";
+}
+
+// Run when the page opens
+downloadSineSF2Once();
+
+gate.addEventListener('input',()=>{
+ gateval.textContent=gate.value;
+});
+
+fileInput.addEventListener('change',async()=>{
+ audioBuffer=null;
+ go.disabled=true;
+
+ const f=fileInput.files&&fileInput.files[0];
+
+ if(!f){
+  info.textContent='No audio loaded.';
+  return;
+ }
+
+ status.textContent='Decoding audio…';
+
+ try{
+  const C=window.AudioContext||window.webkitAudioContext;
+
+  if(!C)throw Error('This browser does not support Web Audio.');
+
+  const ctx=new C();
+  const bytes=await f.arrayBuffer();
+
+  audioBuffer=await ctx.decodeAudioData(bytes.slice(0));
+
+  await ctx.close();
+
+  sourceName=f.name.replace(/\.[^.]+$/,'')||'audio';
+
+  info.textContent=
+   `${f.name} — ${audioBuffer.duration.toFixed(2)} seconds, ${audioBuffer.sampleRate} Hz, ${audioBuffer.numberOfChannels} channel(s)`;
+
+  status.textContent='Audio loaded. Ready to encode.';
+  go.disabled=false;
+
+ }catch(e){
+  audioBuffer=null;
+  status.textContent='Could not decode this audio: '+e.message;
+ }
+});
+
+function fft(re,im){
+
+ const n=re.length;
+
+ for(let i=1,j=0;i<n;i++){
+
+  let bit=n>>1;
+
+  for(;j&bit;bit>>=1)j^=bit;
+
+  j^=bit;
+
+  if(i<j){
+   let t=re[i];
+   re[i]=re[j];
+   re[j]=t;
+
+   t=im[i];
+   im[i]=im[j];
+   im[j]=t;
+  }
+ }
+
+ for(let len=2;len<=n;len<<=1){
+
+  const ang=-2*Math.PI/len;
+  const wlenr=Math.cos(ang);
+  const wleni=Math.sin(ang);
+
+  for(let i=0;i<n;i+=len){
+
+   let wr=1,wi=0;
+
+   for(let j=0;j<len/2;j++){
+
+    const u=i+j;
+    const v=i+j+len/2;
+
+    const vr=re[v]*wr-im[v]*wi;
+    const vi=re[v]*wi+im[v]*wr;
+
+    re[v]=re[u]-vr;
+    im[v]=im[u]-vi;
+
+    re[u]+=vr;
+    im[u]+=vi;
+
+    const nwr=wr*wlenr-wi*wleni;
+
+    wi=wr*wleni+wi*wlenr;
+    wr=nwr;
+   }
+  }
+ }
+}
+
+function vlq(v){
+
+ v=Math.max(0,Math.floor(v));
+
+ let b=v&127;
+ let out=[];
+
+ while((v>>=7)){
+  b<<=8;
+  b|=((v&127)|128);
+ }
+
+ for(;;){
+  out.push(b&255);
+
+  if(b&128)b>>=8;
+  else break;
+ }
+
+ return out;
+}
+
+function makeMidi(events,ppq=480){
+
+ events.sort((a,b)=>
+  a.t-b.t||
+  a.order-b.order||
+  a.note-b.note
+ );
+
+ const tr=[
+  0x00,0xff,0x51,0x03,
+  0x07,0xa1,0x20
+ ];
+
+ let last=0;
+
+ for(const e of events){
+
+  const delta=e.t-last;
+
+  tr.push(...vlq(delta));
+
+  tr.push(
+   e.on?0x90:0x80,
+   e.note,
+   e.velocity||0
+  );
+
+  last=e.t;
+ }
+
+ tr.push(0x00,0xff,0x2f,0x00);
+
+ const head=[
+  0x4d,0x54,0x68,0x64,
+  0,0,0,6,
+  0,0,0,1,
+  (ppq>>8)&255,
+  ppq&255
+ ];
+
+ const len=tr.length;
+
+ const track=[
+  0x4d,0x54,0x72,0x6b,
+  (len>>>24)&255,
+  (len>>>16)&255,
+  (len>>>8)&255,
+  len&255,
+  ...tr
+ ];
+
+ return new Uint8Array([...head,...track]);
+}
+
+function bandEdges(note){
+
+ const f=440*Math.pow(2,(note-69)/12);
+
+ return [
+  f/Math.pow(2,1/24),
+  f*Math.pow(2,1/24)
+ ];
+}
+
+async function encode(){
+
+ if(!audioBuffer)return;
+
+ go.disabled=true;
+ status.textContent='Analyzing audio…';
+ $('size').textContent='';
+
+ try{
+
+  const N=16384;
+  const hop=Number(hopSelect.value);
+  const sr=audioBuffer.sampleRate;
+
+  const channels=[];
+
+  for(let c=0;c<audioBuffer.numberOfChannels;c++){
+   channels.push(audioBuffer.getChannelData(c));
+  }
+
+  const mono=new Float32Array(audioBuffer.length);
+
+  for(let i=0;i<mono.length;i++){
+
+   let s=0;
+
+   for(const ch of channels)s+=ch[i];
+
+   mono[i]=s/channels.length;
+  }
+
+  const window=new Float32Array(N);
+
+  for(let i=0;i<N;i++){
+   window[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+  }
+
+  const bands=[];
+
+  for(let n=0;n<128;n++){
+
+   const [lo,hi]=bandEdges(n);
+
+   let a=Math.max(1,Math.ceil(lo*N/sr));
+   let b=Math.min(N/2-1,Math.floor(hi*N/sr));
+
+   if(b<a)b=a;
+
+   bands.push([a,b]);
+  }
+
+  const frames=[];
+  let globalMax=0;
+
+  const total=Math.max(1,Math.ceil(mono.length/hop));
+
+  for(let start=0;start<mono.length;start+=hop){
+
+   const re=new Float64Array(N);
+   const im=new Float64Array(N);
+
+   for(let i=0;i<N;i++){
+
+    const ix=start+i;
+
+    re[i]=
+     (ix<mono.length?mono[ix]:0)*window[i];
+   }
+
+   fft(re,im);
+
+   const levels=new Float32Array(128);
+
+   for(let n=0;n<128;n++){
+
+    const [a,b]=bands[n];
+
+    let power=0;
+    let count=0;
+
+    for(let k=a;k<=b;k++){
+
+     const p=re[k]*re[k]+im[k]*im[k];
+
+     power+=p;
+     count++;
+    }
+
+    const v=count?Math.sqrt(power/count):0;
+
+    levels[n]=v;
+
+    if(v>globalMax)globalMax=v;
+   }
+
+   frames.push(levels);
+
+   if(frames.length%25===0){
+
+    status.textContent=
+     `Analyzing audio… ${Math.min(100,Math.round(frames.length/total*100))}%`;
+   }
+
+   if(frames.length%40===0){
+    await new Promise(r=>setTimeout(r,0));
+   }
+  }
+
+  if(!globalMax){
+   throw Error('No usable audio signal was found.');
+  }
+
+  const gateRatio=Math.pow(10,-Number(gate.value)/20);
+
+  const events=[];
+
+  const secondsPerTick=0.5/480;
+
+  const frameTicks=Math.max(
+   1,
+   Math.round((hop/sr)/secondsPerTick)
+  );
+
+  for(let fi=0;fi<frames.length;fi++){
+
+   const levels=frames[fi];
+
+   const startTick=fi*frameTicks;
+   const endTick=(fi+1)*frameTicks;
+
+   for(let n=0;n<128;n++){
+
+    const ratio=levels[n]/globalMax;
+
+    if(ratio<gateRatio)continue;
+
+    const velocity=Math.max(
+     1,
+     Math.min(127,Math.round(127*Math.sqrt(ratio)))
+    );
+
+    events.push({
+     t:startTick,
+     order:1,
+     note:n,
+     on:true,
+     velocity
+    });
+
+    events.push({
+     t:endTick,
+     order:0,
+     note:n,
+     on:false,
+     velocity:0
+    });
+   }
+  }
+
+  if(!events.length){
+   throw Error('The noise gate removed every frequency band. Lower the gate setting.');
+  }
+
+  status.textContent='Building Standard MIDI file…';
+
+  const midi=makeMidi(events);
+
+  const blob=new Blob(
+   [midi],
+   {type:'audio/midi'}
+  );
+
+  const url=URL.createObjectURL(blob);
+
+  const a=document.createElement('a');
+
+  a.href=url;
+  a.download=sourceName+'_sine_vocoder.mid';
+
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+
+  const kb=(blob.size/1024).toFixed(1);
+
+  $('size').textContent=
+   `${kb} KB · ${frames.length} frames · ${events.length/2} note slices`;
+
+  status.textContent=
+   `Finished! Exported ${sourceName}_sine_vocoder.mid\n${kb} KB, ${audioBuffer.duration.toFixed(1)} seconds.\nOpen it in a MIDI player and select a Sine Wave instrument.`;
+
+ }catch(e){
+
+  status.textContent='Encoding failed: '+e.message;
+
+ }finally{
+
+  go.disabled=false;
+ }
+}
+
+go.addEventListener('click',encode);
+
+</script>
+</body>
+</html>
+ 
