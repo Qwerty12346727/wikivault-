@@ -5,10 +5,12 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Wikivault</title>
+
     <style>
-       button, input, a {
+        button, input, a {
             -webkit-tap-highlight-color: transparent !important;
         }
+
         :root {
             --bg-color: #0d1117;
             --card-bg: #161b22;
@@ -19,7 +21,8 @@
         }
 
         body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI',
+                Helvetica, Arial, sans-serif;
             background-color: var(--bg-color);
             color: var(--text-color);
             margin: 0;
@@ -37,6 +40,7 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 12px;
         }
 
         .navbar h1 {
@@ -56,6 +60,7 @@
             font-family: monospace;
             font-size: 14px;
             color: #8b949e;
+            text-align: right;
         }
 
         .dashboard-container {
@@ -78,6 +83,7 @@
             border-radius: 6px;
             padding: 20px;
             box-sizing: border-box;
+            min-width: 0;
         }
 
         .col-4 { grid-column: span 4; }
@@ -85,7 +91,13 @@
         .col-12 { grid-column: span 12; }
 
         @media (max-width: 900px) {
-            .col-4, .col-8, .col-12 { grid-column: span 12; }
+            .col-4, .col-8, .col-12 {
+                grid-column: span 12;
+            }
+
+            .navbar {
+                padding: 15px 18px;
+            }
         }
 
         .card h2 {
@@ -117,6 +129,7 @@
             align-items: center;
             justify-content: space-between;
             transition: all 0.2s;
+            gap: 10px;
         }
 
         .folder-link:hover {
@@ -163,6 +176,33 @@
             background-color: var(--accent-green-hover);
         }
 
+        .release-button {
+            background-color: #238636;
+            color: #ffffff;
+            border: 1px solid #30363d;
+            padding: 12px 15px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 14px;
+            text-decoration: none;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            transition: all 0.2s;
+            font-weight: bold;
+            margin-top: 10px;
+            gap: 10px;
+        }
+
+        .release-button:hover {
+            background-color: #2ea44f;
+            border-color: #8b949e;
+        }
+
+        .release-button::after {
+            content: "🚀";
+        }
+
         ul {
             list-style-type: none;
             padding: 0;
@@ -198,33 +238,13 @@
             border-radius: 4px;
         }
 
-        .release-button {
-            background-color: #238636;
-            color: #ffffff;
-            border: 1px solid #30363d;
-            padding: 12px 15px;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-            text-decoration: none;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            transition: all 0.2s;
-            font-weight: bold;
-            margin-top: 10px;
-        }
-
-        .release-button:hover {
-            background-color: #2ea44f;
-            border-color: #8b949e;
-        }
-
-        .release-button::after {
-            content: "🚀";
+        .muted {
+            color: #8b949e;
+            font-size: 13px;
         }
     </style>
 </head>
+
 <body>
 
 <div class="navbar">
@@ -234,63 +254,161 @@
 
 <div class="dashboard-container">
     <div class="dashboard-grid">
-        
+
         <div class="card col-4">
             <h2>Wikivault Variants</h2>
-            <div class="folder-list">
-                <a href="funny/index.html" class="folder-link">Wikivault Funny</a>
-                <a href="original/index.html" class="folder-link">Wikivault Original</a>
-                <a href="wikivault_light/index.html" class="folder-link">Wikivault Light</a>
-                <a href="https://github.com/Qwerty12346727/SHA-2048" target="_blank" class="release-button">MY NEW RELEASE SHA-2048</a>
+
+            <div class="folder-list" id="folder-list">
+                <p class="muted">Loading folders...</p>
             </div>
+
+            <a href="https://github.com/Qwerty12346727/SHA-2048"
+               target="_blank"
+               rel="noopener noreferrer"
+               class="release-button">
+                MY NEW RELEASE SHA-2048
+            </a>
         </div>
 
         <div class="card col-8">
             <h2>Quick Notes</h2>
-            <textarea id="scratchpad" rows="7" placeholder="Type quick logs or thoughts here... (Saves automatically to browser memory)"></textarea>
+
+            <textarea
+                id="scratchpad"
+                rows="7"
+                placeholder="Type quick logs or thoughts here... (Saves automatically to browser memory)"
+            ></textarea>
         </div>
 
     </div>
 </div>
 
 <script>
-    // System Clock
+    // =========================================
+    // WIKIVAULT FOLDER CONFIGURATION
+    // =========================================
+
+    // Add folder names here.
+    // Each folder must contain an index.html file.
+    const folders = [
+        "funny",
+        "original",
+        "wikivault_light",
+        "fta"
+    ];
+
+    // =========================================
+    // AUTOMATIC FOLDER BUTTON GENERATOR
+    // =========================================
+
+    function formatFolderName(name) {
+        return name
+            .replace(/[_-]+/g, ' ')
+            .replace(/\b\w/g, letter => letter.toUpperCase());
+    }
+
+    function loadFolders() {
+        const container = document.getElementById('folder-list');
+        container.innerHTML = '';
+
+        folders.forEach(folder => {
+            const link = document.createElement('a');
+
+            link.href = encodeURIComponent(folder) + '/index.html';
+            link.className = 'folder-link';
+            link.textContent = formatFolderName(folder);
+
+            container.appendChild(link);
+        });
+
+        if (folders.length === 0) {
+            container.innerHTML =
+                '<p class="muted">No folders configured.</p>';
+        }
+    }
+
+    // =========================================
+    // SYSTEM CLOCK
+    // =========================================
+
     function updateClock() {
         const now = new Date();
-        document.getElementById('time-display').innerText = now.toLocaleString();
+
+        document.getElementById('time-display').innerText =
+            now.toLocaleString();
     }
+
     setInterval(updateClock, 1000);
     updateClock();
 
-    // Auto-save Scratchpad
+    // =========================================
+    // AUTO-SAVE SCRATCHPAD
+    // =========================================
+
     const scratchpad = document.getElementById('scratchpad');
-    scratchpad.value = localStorage.getItem('wiki_scratchpad') || '';
+
+    scratchpad.value =
+        localStorage.getItem('wiki_scratchpad') || '';
+
     scratchpad.addEventListener('input', () => {
-        localStorage.setItem('wiki_scratchpad', scratchpad.value);
+        localStorage.setItem(
+            'wiki_scratchpad',
+            scratchpad.value
+        );
     });
 
-    // Vault Data Management
-    let vaultItems = JSON.parse(localStorage.getItem('wiki_vault_items')) || [];
+    // =========================================
+    // VAULT DATA MANAGEMENT
+    // =========================================
+
+    let vaultItems = [];
+
+    try {
+        vaultItems = JSON.parse(
+            localStorage.getItem('wiki_vault_items') || '[]'
+        );
+
+        if (!Array.isArray(vaultItems)) {
+            vaultItems = [];
+        }
+    } catch (error) {
+        vaultItems = [];
+    }
 
     function displayItems() {
         const list = document.getElementById('vault-list');
-        if (!list) return; // Guard clause in case element isn't in current view
+
+        if (!list) return;
+
         list.innerHTML = '';
+
         vaultItems.forEach((item, index) => {
             const li = document.createElement('li');
-            li.innerHTML = `
-                <span>${item}</span>
-                <button class="delete-btn" onclick="deleteItem(${index})">Remove</button>
-            `;
+
+            const span = document.createElement('span');
+            span.textContent = item;
+
+            const button = document.createElement('button');
+            button.className = 'delete-btn';
+            button.textContent = 'Remove';
+            button.onclick = () => deleteItem(index);
+
+            li.append(span, button);
             list.appendChild(li);
         });
     }
 
     function addVaultItem() {
         const input = document.getElementById('vault-input');
+
         if (input && input.value.trim() !== '') {
             vaultItems.push(input.value.trim());
-            localStorage.setItem('wiki_vault_items', JSON.stringify(vaultItems));
+
+            localStorage.setItem(
+                'wiki_vault_items',
+                JSON.stringify(vaultItems)
+            );
+
             input.value = '';
             displayItems();
         }
@@ -298,15 +416,23 @@
 
     function deleteItem(index) {
         vaultItems.splice(index, 1);
-        localStorage.setItem('wiki_vault_items', JSON.stringify(vaultItems));
+
+        localStorage.setItem(
+            'wiki_vault_items',
+            JSON.stringify(vaultItems)
+        );
+
         displayItems();
     }
 
-    // Initialize list data
+    // =========================================
+    // INITIALIZE DASHBOARD
+    // =========================================
+
+    loadFolders();
     displayItems();
+
 </script>
 
 </body>
 </html>
-
-
