@@ -93,26 +93,24 @@ let sourceName='audio';
         // Remember that the download was triggered
 
  
-function downloadSineSF2(sf2Blob) {
+
+function downloadSineSF2() {
   if (document.cookie.split("; ").includes("sine_sf2_downloaded=true")) {
     return;
   }
 
-  const url = URL.createObjectURL(sf2Blob);
   const a = document.createElement("a");
-
-  a.href = url;
+  a.href = "./sine.sf2";
   a.download = "sine.sf2";
+
   document.body.appendChild(a);
   a.click();
   a.remove();
 
-  // Remember that the download was triggered.
   document.cookie =
     "sine_sf2_downloaded=true; max-age=31536000; path=/; SameSite=Lax";
-
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
+
 downloadSineSF2();       
 gate.addEventListener('input',()=>{
  gateval.textContent=gate.value;
