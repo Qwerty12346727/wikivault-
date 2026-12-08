@@ -8,15 +8,6 @@
 
 **note**: Search the same way you would search in Wikipedia. The searching engine searches literally, so questions will return no results.
 
-### Visit Here:   
-- [dashboard](https://wikivault.dpdns.org)     
-- [original](https://wikivault.dpdns.org/original/index.html)
-- [funny](https://wikivault.dpdns.org/funny)
-- [light](https://wikivault.dpdns.org/wikivault_light)   
-- [license](https://wikivault.dpdns.org/LICENSE)            
----            
-![icon](https://wikivault.dpdns.org/icon.png)      
-
 ---
 
 Wiki Vault © 2025 Qwerty12346727 
