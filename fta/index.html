@@ -1,0 +1,1441 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fta audio encoder and player</title>
+
+<style>
+:root{
+ color-scheme:dark;
+ --bg:#10131b;--panel:#191f2b;--line:#30394b;
+ --text:#eef2ff;--muted:#aab4c8;
+ --accent:#80aaff;--good:#80d6a2;
+}
+*{box-sizing:border-box}
+body{
+ margin:0;padding:22px;background:var(--bg);
+ color:var(--text);font:15px system-ui,sans-serif;
+}
+main{max-width:800px;margin:auto}
+h1{font-size:25px;margin:0 0 8px}
+h2{font-size:18px;margin:0 0 12px}
+p{line-height:1.5;color:var(--muted)}
+.panel{
+ background:var(--panel);border:1px solid var(--line);
+ border-radius:14px;padding:18px;margin:16px 0;
+}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+input,button,select{font:inherit}
+input[type=file]{max-width:100%}
+input[type=range]{width:100%}
+button{
+ background:var(--accent);color:#07101f;border:0;
+ border-radius:9px;padding:12px 17px;
+ font-weight:700;cursor:pointer;
+}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.secondary{background:#30394b;color:var(--text)}
+label{display:block;margin:12px 0 6px;font-weight:600}
+.muted{color:var(--muted);font-size:13px}
+.status{
+ white-space:pre-wrap;background:#0d1119;
+ border:1px solid var(--line);border-radius:9px;
+ padding:12px;min-height:46px;
+}
+.warning{border-left:4px solid #e6b65c;padding-left:12px}
+select{
+ background:#0d1119;color:var(--text);
+ padding:9px;border:1px solid var(--line);
+ border-radius:8px;width:100%;
+}
+.fileItem{
+ background:#0d1119;border:1px solid var(--line);
+ border-radius:8px;padding:11px;margin-top:8px;
+ display:flex;justify-content:space-between;
+ gap:10px;align-items:center;
+}
+.fileName{overflow-wrap:anywhere}
+.smallButton{padding:6px 10px;font-size:12px}
+.stat{
+ background:#0d1119;padding:12px;border-radius:9px;
+ min-width:100px;flex:1;
+}
+.stat strong{font-size:21px;display:block}
+canvas{
+ display:block;width:100%;height:150px;
+ background:#0d1119;border:1px solid var(--line);
+ border-radius:9px;
+}
+</style>
+</head>
+
+<body>
+<main>
+
+<h1>Fourier Transform Audio</h1>
+
+<p>
+FTA stores audio as 256 logarithmically spaced frequency
+bands. Each band has a persistent sine oscillator.
+Only changing volume values are stored between frames.
+</p>
+
+<section class="panel">
+<h2>1. FTA encoder</h2>
+
+<label for="audio">Choose audio</label>
+<input id="audio" type="file" accept="audio/*">
+<div id="info" class="muted">No audio loaded.</div>
+
+<label for="gate">
+Noise gate: <span id="gateval">50</span> dB
+</label>
+<input id="gate" type="range" min="18" max="80" value="50">
+
+<label for="hop">Frame update speed</label>
+<select id="hop">
+<option value="256">Very fast — 5.3 ms at 48 kHz</option>
+<option value="512">Fast — 10.7 ms</option>
+<option value="1024" selected>Default — 21.3 ms</option>
+<option value="2048">Balanced — 42.7 ms</option>
+<option value="4096">Small file — 85.3 ms</option>
+<option value="8192">Very small file — 170.7 ms</option>
+<option value="12288">Maximum compression — 256 ms</option>
+</select>
+
+<div class="row" style="margin-top:18px">
+<button id="encode" disabled>Encode FTA</button>
+<span id="size" class="muted"></span>
+</div>
+</section>
+
+<section class="panel">
+<h2>2. FTA player</h2>
+<p>Load several FTA files and mix them together.</p>
+
+<label for="ftaFiles">Load FTA files</label>
+<input id="ftaFiles" type="file" accept=".fta" multiple>
+
+<div id="fileList">
+<div class="muted">No FTA files loaded.</div>
+</div>
+
+<div class="row" style="margin-top:16px">
+<button id="play" disabled>Play all</button>
+<button id="stop" class="secondary" disabled>Stop</button>
+</div>
+
+<label for="volume">
+Master volume: <span id="volumeVal">80</span>%
+</label>
+<input id="volume" type="range" min="0" max="150" value="80">
+
+<div class="row" style="margin-top:14px">
+<div class="stat">
+<strong id="loadedCount">0</strong>
+<span class="muted">FTA files</span>
+</div>
+<div class="stat">
+<strong>256</strong>
+<span class="muted">Frequency bands</span>
+</div>
+<div class="stat">
+<strong id="totalFrames">0</strong>
+<span class="muted">Total frames</span>
+</div>
+</div>
+
+<label>Logarithmic frequency visualizer</label>
+<canvas id="visualizer" width="768" height="150"></canvas>
+<div class="muted">
+Low frequencies ← logarithmic scale → High frequencies
+</div>
+</section>
+
+<section class="panel">
+<h2>3. FTA format</h2>
+<ul class="muted">
+<li>256 logarithmically spaced frequency positions.</li>
+<li>32-byte binary header.</li>
+<li>8-bit amplitude per frequency.</li>
+<li>First frame stores all 256 amplitudes.</li>
+<li>Later frames store only changed amplitudes.</li>
+<li>Delta-encoded frequency indices.</li>
+<li>Optional GZIP compression.</li>
+<li>Persistent oscillators during playback.</li>
+<li>Multiple simultaneous FTA files.</li>
+</ul>
+
+</section>
+
+<div id="status" class="status">Ready.</div>
+
+</main>
+
+<script>
+'use strict';
+
+const $=id=>document.getElementById(id);
+
+const BIN_COUNT=256;
+
+// Shorter FFT window to reduce temporal smearing.
+const FFT_SIZE=8192;
+
+const MIN_FREQ=20;
+const MAX_FREQ=20000;
+const HEADER_SIZE=32;
+
+let audioBuffer=null;
+let sourceName='audio';
+let loadedFiles=[];
+
+let audioContext=null;
+let masterGain=null;
+let processorNode=null;
+let activeTracks=[];
+
+let playbackStart=0;
+let playbackEnd=0;
+let animationFrame=null;
+let playing=false;
+
+
+// ================================================
+// UI
+// ================================================
+
+$('gate').addEventListener('input',()=>{
+ $('gateval').textContent=$('gate').value;
+});
+
+$('volume').addEventListener('input',()=>{
+ $('volumeVal').textContent=$('volume').value;
+
+ if(masterGain && audioContext){
+  masterGain.gain.setTargetAtTime(
+   Number($('volume').value)/100,
+   audioContext.currentTime,
+   0.025
+  );
+ }
+});
+
+
+// ================================================
+// AUDIO LOADING
+// ================================================
+
+$('audio').addEventListener('change',async()=>{
+ audioBuffer=null;
+ $('encode').disabled=true;
+
+ const file=$('audio').files?.[0];
+
+ if(!file){
+  $('info').textContent='No audio loaded.';
+  return;
+ }
+
+ let ctx=null;
+
+ try{
+  $('status').textContent='Decoding audio...';
+
+  const C=window.AudioContext||window.webkitAudioContext;
+  if(!C)throw Error('Web Audio unavailable.');
+
+  ctx=new C();
+
+  const bytes=await file.arrayBuffer();
+  audioBuffer=await ctx.decodeAudioData(bytes.slice(0));
+
+  sourceName=file.name.replace(/\.[^.]+$/,'')||'audio';
+
+  $('info').textContent=
+   `${file.name} — ${audioBuffer.duration.toFixed(2)} seconds, `+
+   `${audioBuffer.sampleRate} Hz, `+
+   `${audioBuffer.numberOfChannels} channels`;
+
+  $('status').textContent='Audio loaded. Ready to encode.';
+  $('encode').disabled=false;
+
+ }catch(e){
+  audioBuffer=null;
+  $('status').textContent='Decoding failed: '+e.message;
+ }finally{
+  if(ctx){
+   try{await ctx.close()}catch(e){}
+  }
+ }
+});
+
+
+// ================================================
+// FFT ENGINE
+// ================================================
+
+function fft(re,im){
+ const n=re.length;
+
+ for(let i=1,j=0;i<n;i++){
+  let bit=n>>1;
+
+  for(;j&bit;bit>>=1)j^=bit;
+  j^=bit;
+
+  if(i<j){
+   let t=re[i];
+   re[i]=re[j];
+   re[j]=t;
+
+   t=im[i];
+   im[i]=im[j];
+   im[j]=t;
+  }
+ }
+
+ for(let len=2;len<=n;len<<=1){
+  const ang=-2*Math.PI/len;
+  const wlenr=Math.cos(ang);
+  const wleni=Math.sin(ang);
+
+  for(let i=0;i<n;i+=len){
+   let wr=1,wi=0;
+
+   for(let j=0;j<len/2;j++){
+    const u=i+j;
+    const v=i+j+len/2;
+
+    const vr=re[v]*wr-im[v]*wi;
+    const vi=re[v]*wi+im[v]*wr;
+
+    re[v]=re[u]-vr;
+    im[v]=im[u]-vi;
+
+    re[u]+=vr;
+    im[u]+=vi;
+
+    const nwr=wr*wlenr-wi*wleni;
+    wi=wr*wleni+wi*wlenr;
+    wr=nwr;
+   }
+  }
+ }
+}
+
+
+// ================================================
+// LOGARITHMIC FREQUENCY POSITIONS
+// ================================================
+
+function createLogFrequencies(sampleRate,minFreq,maxFreq){
+ const frequencies=new Float64Array(BIN_COUNT);
+
+ const max=Math.min(maxFreq,sampleRate/2);
+
+ for(let i=0;i<BIN_COUNT;i++){
+  const position=(i+0.5)/BIN_COUNT;
+
+  frequencies[i]=minFreq*Math.pow(
+   max/minFreq,
+   position
+  );
+ }
+
+ return frequencies;
+}
+
+
+// ================================================
+// LOGARITHMIC SPECTRUM INTERPOLATION
+// ================================================
+
+function analyzeLogSpectrum(re,im,frequencies,sampleRate){
+ const result=new Float32Array(BIN_COUNT);
+
+ const binWidth=sampleRate/FFT_SIZE;
+ const maxBin=FFT_SIZE/2-1;
+
+ for(let i=0;i<BIN_COUNT;i++){
+  const position=frequencies[i]/binWidth;
+
+  const lower=Math.max(
+   1,
+   Math.min(maxBin,Math.floor(position))
+  );
+
+  const upper=Math.min(maxBin,lower+1);
+
+  const fraction=Math.max(
+   0,
+   Math.min(1,position-lower)
+  );
+
+  const magA=Math.hypot(re[lower],im[lower]);
+  const magB=Math.hypot(re[upper],im[upper]);
+
+  // Interpolate power instead of raw magnitude.
+  const powerA=magA*magA;
+  const powerB=magB*magB;
+
+  result[i]=Math.sqrt(
+   powerA*(1-fraction)+powerB*fraction
+  );
+ }
+
+ return result;
+}
+
+
+// ================================================
+// SHARED HELPER FUNCTIONS
+// ================================================
+
+function volumeFromRatio(ratio,gateRatio){
+ if(ratio<gateRatio)return 0;
+
+ return Math.max(
+  1,
+  Math.min(255,Math.round(ratio*255))
+ );
+}
+
+function writeVarint(out,value){
+ value=Math.floor(value);
+
+ while(value>=128){
+  out.push((value&127)|128);
+  value=Math.floor(value/128);
+ }
+
+ out.push(value);
+}
+
+
+// ================================================
+// AUDIO ENCODER
+// ================================================
+
+async function encode(){
+ if(!audioBuffer)return;
+
+ $('encode').disabled=true;
+ $('size').textContent='';
+
+ try{
+  const N=FFT_SIZE;
+  const hop=Number($('hop').value);
+  const sr=audioBuffer.sampleRate;
+
+  const minFreq=MIN_FREQ;
+  const maxFreq=Math.min(MAX_FREQ,sr*0.45);
+
+  $('status').textContent='Preparing audio...';
+
+  const channels=[];
+
+  for(let c=0;c<audioBuffer.numberOfChannels;c++){
+   channels.push(audioBuffer.getChannelData(c));
+  }
+
+  const mono=new Float32Array(audioBuffer.length);
+
+  for(let i=0;i<mono.length;i++){
+   let sum=0;
+
+   for(const ch of channels){
+    sum+=ch[i];
+   }
+
+   mono[i]=sum/channels.length;
+  }
+
+  // Hann window.
+  const window=new Float32Array(N);
+
+  for(let i=0;i<N;i++){
+   window[i]=0.5-0.5*Math.cos(
+    2*Math.PI*i/(N-1)
+   );
+  }
+
+  // Exactly 256 logarithmically spaced frequencies.
+  const frequencies=createLogFrequencies(
+   sr,minFreq,maxFreq
+  );
+
+  const frames=[];
+  let globalMax=0;
+
+  const total=Math.ceil(mono.length/hop);
+
+  // ============================================
+  // ANALYZE AUDIO
+  // ============================================
+
+  for(let start=0;start<mono.length;start+=hop){
+   const re=new Float64Array(N);
+   const im=new Float64Array(N);
+
+   for(let i=0;i<N;i++){
+    const ix=start+i;
+
+    re[i]=
+     (ix<mono.length?mono[ix]:0)*
+     window[i];
+   }
+
+   fft(re,im);
+
+   const levels=analyzeLogSpectrum(
+    re,im,frequencies,sr
+   );
+
+   for(let n=0;n<BIN_COUNT;n++){
+    if(levels[n]>globalMax){
+     globalMax=levels[n];
+    }
+   }
+
+   frames.push(levels);
+
+   if(frames.length%20===0){
+    $('status').textContent=
+     `Analyzing audio... ${
+      Math.round(frames.length/total*100)
+     }%`;
+   }
+
+   if(frames.length%30===0){
+    await new Promise(resolve=>setTimeout(resolve,0));
+   }
+  }
+
+  if(!globalMax){
+   throw Error('No usable audio signal was found.');
+  }
+
+  // ============================================
+  // QUANTIZE TO 8-BIT AMPLITUDES
+  // ============================================
+
+  $('status').textContent='Quantizing frequency data...';
+
+  const gateRatio=Math.pow(
+   10,-Number($('gate').value)/20
+  );
+
+  const quantized=[];
+
+  for(let fi=0;fi<frames.length;fi++){
+   const frame=new Uint8Array(BIN_COUNT);
+
+   for(let n=0;n<BIN_COUNT;n++){
+    const ratio=frames[fi][n]/globalMax;
+
+    frame[n]=volumeFromRatio(
+     ratio,
+     gateRatio
+    );
+   }
+
+   quantized.push(frame);
+
+   if(fi%100===0){
+    await new Promise(resolve=>setTimeout(resolve,0));
+   }
+  }
+
+  // ============================================
+  // BUILD FTA FILE
+  // ============================================
+
+  $('status').textContent='Compressing FTA...';
+
+  const result=await buildFTA(
+   quantized,
+   sr,
+   hop,
+   audioBuffer.duration,
+   minFreq,
+   maxFreq
+  );
+
+  const blob=new Blob(
+   [result.data],
+   {type:'application/octet-stream'}
+  );
+
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+
+  a.href=url;
+  a.download=sourceName+'.fta';
+
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+
+  setTimeout(()=>{
+   URL.revokeObjectURL(url);
+  },60000);
+
+  const kb=(blob.size/1024).toFixed(2);
+
+  const reduction=(
+   100-blob.size/(result.rawSize+HEADER_SIZE)*100
+  ).toFixed(1);
+
+  $('size').textContent=
+   `${kb} KB · ${frames.length} frames`;
+
+  $('status').textContent=
+   `FTA ENCODING COMPLETE!\n\n`+
+   `File: ${sourceName}.fta\n`+
+   `Size: ${kb} KB\n`+
+   `Frames: ${frames.length}\n`+
+   `Frequency bands: ${BIN_COUNT}\n`+
+   `Analysis: Logarithmic frequency interpolation\n`+
+   `FFT size: ${FFT_SIZE}\n`+
+   `Volume changes: ${result.changes}\n`+
+   `Compression: ${result.compressed?'GZIP':'Delta encoding only'}\n`+
+   `Compression reduction: ${reduction}%\n`+
+   `Duration: ${audioBuffer.duration.toFixed(2)} seconds`;
+
+ }catch(e){
+  $('status').textContent=
+   'Encoding failed: '+e.message;
+
+ }finally{
+  $('encode').disabled=!audioBuffer;
+ }
+}
+
+$('encode').addEventListener('click',encode);
+
+
+// ================================================
+// FTA ENCODER — FORMAT V1 UNCHANGED
+// ================================================
+
+async function buildFTA(
+ frames,sampleRate,hop,duration,minFreq,maxFreq
+){
+ const payload=[];
+
+ for(let n=0;n<BIN_COUNT;n++){
+  payload.push(frames[0][n]);
+ }
+
+ let totalChanges=0;
+
+ for(let fi=1;fi<frames.length;fi++){
+  const current=frames[fi];
+  const previous=frames[fi-1];
+
+  let count=0;
+
+  for(let n=0;n<BIN_COUNT;n++){
+   if(current[n]!==previous[n])count++;
+  }
+
+  writeVarint(payload,count);
+
+  let previousIndex=0;
+
+  for(let n=0;n<BIN_COUNT;n++){
+   if(current[n]===previous[n])continue;
+
+   writeVarint(payload,n-previousIndex);
+   payload.push(current[n]);
+
+   previousIndex=n;
+   totalChanges++;
+  }
+ }
+
+ const raw=new Uint8Array(payload);
+
+ let finalPayload=raw;
+ let compressed=false;
+
+ if(typeof CompressionStream!=='undefined'){
+  try{
+   const stream=new Blob([raw])
+    .stream()
+    .pipeThrough(new CompressionStream('gzip'));
+
+   const zipped=new Uint8Array(
+    await new Response(stream).arrayBuffer()
+   );
+
+   if(zipped.length<raw.length){
+    finalPayload=zipped;
+    compressed=true;
+   }
+  }catch(e){}
+ }
+
+ const header=new ArrayBuffer(HEADER_SIZE);
+ const view=new DataView(header);
+ const h=new Uint8Array(header);
+
+ h[0]=70;
+ h[1]=84;
+ h[2]=65;
+ h[3]=49;
+
+ view.setUint8(4,1);
+ view.setUint8(5,compressed?1:0);
+ view.setUint16(6,BIN_COUNT,true);
+ view.setFloat32(8,sampleRate,true);
+ view.setUint32(12,hop,true);
+ view.setUint32(16,frames.length,true);
+ view.setFloat32(20,minFreq,true);
+ view.setFloat32(24,maxFreq,true);
+ view.setFloat32(28,duration,true);
+
+ const file=new Uint8Array(
+  HEADER_SIZE+finalPayload.length
+ );
+
+ file.set(h);
+ file.set(finalPayload,HEADER_SIZE);
+
+ return {
+  data:file,
+  changes:totalChanges,
+  rawSize:raw.length,
+  compressed
+ };
+}
+
+
+// ================================================
+// FTA DECODER
+// ================================================
+
+async function decodeFTA(file){
+ const buffer=await file.arrayBuffer();
+ const data=new Uint8Array(buffer);
+
+ if(data.length<HEADER_SIZE){
+  throw Error('File too small.');
+ }
+
+ if(
+  data[0]!==70 ||
+  data[1]!==84 ||
+  data[2]!==65 ||
+  data[3]!==49
+ ){
+  throw Error('Invalid FTA signature.');
+ }
+
+ const view=new DataView(buffer);
+
+ const version=view.getUint8(4);
+ const flags=view.getUint8(5);
+ const bins=view.getUint16(6,true);
+ const sampleRate=view.getFloat32(8,true);
+ const hop=view.getUint32(12,true);
+ const frameCount=view.getUint32(16,true);
+ const minFreq=view.getFloat32(20,true);
+ const maxFreq=view.getFloat32(24,true);
+ const duration=view.getFloat32(28,true);
+
+ if(version!==1 || bins!==BIN_COUNT){
+  throw Error('Unsupported FTA version.');
+ }
+
+ if(
+  !Number.isFinite(sampleRate) ||
+  sampleRate<=0 ||
+  !hop ||
+  !frameCount ||
+  frameCount>2000000 ||
+  !(minFreq>0) ||
+  !(maxFreq>minFreq) ||
+  !Number.isFinite(duration) ||
+  duration<=0
+ ){
+  throw Error('Invalid FTA header.');
+ }
+
+ if(frameCount*BIN_COUNT>500000000){
+  throw Error('FTA file requires too much memory.');
+ }
+
+ let payload=data.slice(HEADER_SIZE);
+
+ if(flags&1){
+  if(typeof DecompressionStream==='undefined'){
+   throw Error('GZIP decompression unavailable.');
+  }
+
+  const stream=new Blob([payload])
+   .stream()
+   .pipeThrough(new DecompressionStream('gzip'));
+
+  payload=new Uint8Array(
+   await new Response(stream).arrayBuffer()
+  );
+ }
+
+ if(payload.length<BIN_COUNT){
+  throw Error('Incomplete initial frame.');
+ }
+
+ const frameData=new Uint8Array(
+  frameCount*BIN_COUNT
+ );
+
+ frameData.set(payload.subarray(0,BIN_COUNT));
+
+ let previous=frameData.subarray(0,BIN_COUNT);
+ let pos=BIN_COUNT;
+
+ function readVarint(){
+  let value=0;
+  let shift=0;
+
+  while(true){
+   if(pos>=payload.length){
+    throw Error('Unexpected end of FTA data.');
+   }
+
+   const b=payload[pos++];
+
+   value+=(b&127)*Math.pow(2,shift);
+
+   if(!(b&128))break;
+
+   shift+=7;
+
+   if(shift>28){
+    throw Error('Invalid FTA integer.');
+   }
+  }
+
+  return value;
+ }
+
+ for(let fi=1;fi<frameCount;fi++){
+  const offset=fi*BIN_COUNT;
+  const count=readVarint();
+
+  if(count>BIN_COUNT){
+   throw Error('Invalid change count.');
+  }
+
+  frameData.set(previous,offset);
+
+  let previousIndex=0;
+
+  for(let j=0;j<count;j++){
+   const delta=readVarint();
+   const index=previousIndex+delta;
+
+   if(index>=BIN_COUNT){
+    throw Error('Invalid frequency index.');
+   }
+
+   if(pos>=payload.length){
+    throw Error('Incomplete volume data.');
+   }
+
+   frameData[offset+index]=payload[pos++];
+   previousIndex=index;
+  }
+
+  previous=frameData.subarray(
+   offset,offset+BIN_COUNT
+  );
+
+  if(fi%2048===0){
+   await new Promise(resolve=>setTimeout(resolve,0));
+  }
+ }
+
+ if(pos!==payload.length){
+  throw Error('Unexpected extra data in FTA payload.');
+ }
+
+ return {
+  name:file.name,
+  frameData,
+  frameCount,
+  sampleRate,
+  hop,
+  duration,
+  minFreq,
+  maxFreq
+ };
+}
+
+
+// ================================================
+// UPDATE FILE LIST
+// ================================================
+
+function updateFileList(){
+ const list=$('fileList');
+ list.replaceChildren();
+
+ if(!loadedFiles.length){
+  const empty=document.createElement('div');
+  empty.className='muted';
+  empty.textContent='No FTA files loaded.';
+  list.appendChild(empty);
+ }else{
+  loadedFiles.forEach((file,index)=>{
+   const item=document.createElement('div');
+   item.className='fileItem';
+
+   const name=document.createElement('div');
+   name.className='fileName';
+
+   const strong=document.createElement('strong');
+   strong.textContent=file.name;
+
+   const details=document.createElement('div');
+   details.className='muted';
+
+   details.textContent=
+    `${file.duration.toFixed(2)} seconds · ${file.frameCount} frames`;
+
+   name.append(strong,details);
+
+   const remove=document.createElement('button');
+   remove.className='secondary smallButton';
+   remove.textContent='Remove';
+
+   remove.addEventListener('click',()=>{
+    stopPlayback();
+    loadedFiles.splice(index,1);
+    updateFileList();
+    drawSpectrum();
+   });
+
+   item.append(name,remove);
+   list.appendChild(item);
+  });
+ }
+
+ $('loadedCount').textContent=loadedFiles.length;
+
+ $('totalFrames').textContent=
+  loadedFiles.reduce((sum,file)=>sum+file.frameCount,0);
+
+ $('play').disabled=!loadedFiles.length;
+}
+
+
+// ================================================
+// LOAD FTA FILES
+// ================================================
+
+$('ftaFiles').addEventListener('change',async()=>{
+ const files=Array.from($('ftaFiles').files||[]);
+ if(!files.length)return;
+
+ $('status').textContent='Decoding FTA files...';
+
+ let loaded=0;
+ const errors=[];
+
+ for(let i=0;i<files.length;i++){
+  try{
+   const decoded=await decodeFTA(files[i]);
+
+   loadedFiles.push(decoded);
+   loaded++;
+
+   updateFileList();
+
+  }catch(error){
+   errors.push(
+    files[i].name+': '+error.message
+   );
+  }
+
+  $('status').textContent=
+   `Decoded ${i+1}/${files.length} files...`;
+
+  await new Promise(resolve=>setTimeout(resolve,0));
+ }
+
+ $('ftaFiles').value='';
+
+ $('status').textContent=
+  `FTA loading complete.\n`+
+  `Successfully loaded: ${loaded}\n`+
+  `Failed: ${errors.length}`+
+  (errors.length?'\n\n'+errors.join('\n'):'');
+});
+
+
+// ================================================
+// SINGLE-BUFFER FTA SYNTHESIZER
+// ================================================
+
+const PLAYBACK_BUFFER_SIZE=2048;
+const TABLE_SIZE=4096;
+
+const sineTable=new Float32Array(TABLE_SIZE+1);
+
+for(let i=0;i<=TABLE_SIZE;i++){
+ sineTable[i]=Math.sin(2*Math.PI*i/TABLE_SIZE);
+}
+
+
+// ================================================
+// AUDIO CONTEXT
+// ================================================
+
+async function getAudioContext(){
+ if(!audioContext){
+  const C=window.AudioContext||window.webkitAudioContext;
+
+  if(!C)throw Error('Web Audio unavailable.');
+
+  audioContext=new C({
+   latencyHint:'interactive'
+  });
+
+  masterGain=audioContext.createGain();
+
+  masterGain.connect(audioContext.destination);
+ }
+
+ if(audioContext.state==='suspended'){
+  await audioContext.resume();
+ }
+
+ masterGain.gain.setTargetAtTime(
+  Number($('volume').value)/100,
+  audioContext.currentTime,
+  0.025
+ );
+}
+
+
+// ================================================
+// PREPARE TRACK
+// ================================================
+
+function prepareTrack(file){
+ const data=file.frameData;
+
+ let maxPower=0;
+
+ for(let fi=0;fi<file.frameCount;fi++){
+  const offset=fi*BIN_COUNT;
+  let power=0;
+
+  for(let n=0;n<BIN_COUNT;n++){
+   const value=data[offset+n]/255;
+   power+=value*value;
+  }
+
+  if(power>maxPower)maxPower=power;
+ }
+
+ const amplitudeScale=maxPower>0
+  ?Math.min(1,0.7/Math.sqrt(maxPower))
+  :0;
+
+ const phases=new Float64Array(BIN_COUNT);
+ const steps=new Float64Array(BIN_COUNT);
+
+ const amplitudes=new Float32Array(BIN_COUNT);
+ const targets=new Float32Array(BIN_COUNT);
+ const increments=new Float32Array(BIN_COUNT);
+ const rampRemaining=new Int32Array(BIN_COUNT);
+
+ for(let n=0;n<BIN_COUNT;n++){
+  const frequency=file.minFreq*Math.pow(
+   file.maxFreq/file.minFreq,
+   (n+0.5)/BIN_COUNT
+  );
+
+  steps[n]=frequency/audioContext.sampleRate;
+ }
+
+ return {
+  file,
+  amplitudeScale,
+  phases,
+  steps,
+  amplitudes,
+  targets,
+  increments,
+  rampRemaining,
+  currentFrame:-1,
+  finished:false
+ };
+}
+
+
+// ================================================
+// AMPLITUDE TRANSITIONS
+// ================================================
+
+const AMPLITUDE_RAMP_MS=4;
+
+function updateTrackFrame(track,frameIndex){
+ if(frameIndex===track.currentFrame)return;
+
+ const file=track.file;
+ const offset=frameIndex*BIN_COUNT;
+ const data=file.frameData;
+
+ track.currentFrame=frameIndex;
+
+ const rampSamples=Math.max(
+  1,
+  Math.round(
+   audioContext.sampleRate*
+   AMPLITUDE_RAMP_MS/1000
+  )
+ );
+
+ for(let n=0;n<BIN_COUNT;n++){
+  const target=
+   data[offset+n]*
+   track.amplitudeScale/255;
+
+  track.targets[n]=target;
+
+  track.increments[n]=
+   (target-track.amplitudes[n])/rampSamples;
+
+  track.rampRemaining[n]=rampSamples;
+ }
+}
+
+
+// ================================================
+// AUDIO PROCESSOR
+// ================================================
+
+function createProcessor(){
+ if(processorNode){
+  processorNode.disconnect();
+  processorNode.onaudioprocess=null;
+ }
+
+ processorNode=audioContext.createScriptProcessor(
+  PLAYBACK_BUFFER_SIZE,
+  0,
+  2
+ );
+
+ processorNode.onaudioprocess=function(event){
+  const left=event.outputBuffer.getChannelData(0);
+  const right=event.outputBuffer.getChannelData(1);
+
+  const length=left.length;
+  const outputRate=audioContext.sampleRate;
+  const blockStart=event.playbackTime;
+
+  const trackCount=activeTracks.length;
+
+  const mixScale=trackCount>1
+   ?1/Math.sqrt(trackCount)
+   :1;
+
+  for(let i=0;i<length;i++){
+   const time=blockStart+i/outputRate;
+   const elapsed=time-playbackStart;
+
+   let mixed=0;
+
+   if(elapsed>=0){
+    for(let t=0;t<trackCount;t++){
+     const track=activeTracks[t];
+
+     if(track.finished)continue;
+
+     const file=track.file;
+
+     const frameIndex=Math.floor(
+      elapsed*file.sampleRate/file.hop
+     );
+
+     if(frameIndex>=file.frameCount){
+      track.finished=true;
+      continue;
+     }
+
+     if(frameIndex!==track.currentFrame){
+      updateTrackFrame(track,frameIndex);
+     }
+
+     const phases=track.phases;
+     const steps=track.steps;
+     const amplitudes=track.amplitudes;
+     const targets=track.targets;
+     const increments=track.increments;
+     const remaining=track.rampRemaining;
+
+     let sample=0;
+
+     for(let n=0;n<BIN_COUNT;n++){
+      if(remaining[n]>0){
+       amplitudes[n]+=increments[n];
+       remaining[n]--;
+
+       if(remaining[n]===0){
+        amplitudes[n]=targets[n];
+       }
+      }
+
+      let phase=phases[n]+steps[n];
+
+      if(phase>=1)phase-=1;
+
+      phases[n]=phase;
+
+      const amplitude=amplitudes[n];
+
+      if(amplitude<=0.00001)continue;
+
+      const position=phase*TABLE_SIZE;
+      const index=position|0;
+      const fraction=position-index;
+
+      const sine=
+       sineTable[index]+
+       (sineTable[index+1]-sineTable[index])*fraction;
+
+      sample+=sine*amplitude;
+     }
+
+     mixed+=sample;
+    }
+   }
+
+   mixed*=mixScale;
+
+   if(mixed>1)mixed=1;
+   if(mixed< -1)mixed=-1;
+
+   left[i]=mixed;
+   right[i]=mixed;
+  }
+ };
+
+ processorNode.connect(masterGain);
+}
+
+
+// ================================================
+// PLAY ALL FILES
+// ================================================
+
+async function playAll(){
+ if(!loadedFiles.length)return;
+
+ stopPlayback();
+
+ try{
+  await getAudioContext();
+
+  activeTracks=loadedFiles.map(prepareTrack);
+
+  const startAt=audioContext.currentTime+0.15;
+
+  playbackStart=startAt;
+  playbackEnd=startAt;
+
+  for(const track of activeTracks){
+   playbackEnd=Math.max(
+    playbackEnd,
+    startAt+track.file.duration
+   );
+  }
+
+  createProcessor();
+
+  playing=true;
+
+  $('play').disabled=true;
+  $('stop').disabled=false;
+
+  $('status').textContent=
+   'Playing '+activeTracks.length+' FTA file(s).\n'+
+   '256 persistent sine oscillators per file.\n'+
+   'Amplitude ramp: '+AMPLITUDE_RAMP_MS+' ms.\n'+
+   'Buffer: '+PLAYBACK_BUFFER_SIZE+' samples.';
+
+  updatePlayback();
+
+ }catch(error){
+  playing=false;
+  destroyTracks();
+
+  $('play').disabled=!loadedFiles.length;
+  $('stop').disabled=true;
+
+  $('status').textContent=
+   'Playback failed: '+error.message;
+
+  console.error(error);
+ }
+}
+
+$('play').addEventListener('click',playAll);
+
+
+// ================================================
+// DESTROY TRACKS
+// ================================================
+
+function destroyTracks(){
+ activeTracks=[];
+
+ if(processorNode){
+  processorNode.onaudioprocess=null;
+
+  try{
+   processorNode.disconnect();
+  }catch(e){}
+
+  processorNode=null;
+ }
+}
+
+
+// ================================================
+// STOP PLAYBACK
+// ================================================
+
+function stopPlayback(){
+ playing=false;
+
+ if(animationFrame!==null){
+  cancelAnimationFrame(animationFrame);
+  animationFrame=null;
+ }
+
+ destroyTracks();
+
+ $('play').disabled=!loadedFiles.length;
+ $('stop').disabled=true;
+}
+
+$('stop').addEventListener('click',stopPlayback);
+
+
+// ================================================
+// PLAYBACK MONITOR
+// ================================================
+
+function updatePlayback(){
+ if(!playing||!audioContext)return;
+
+ const now=audioContext.currentTime;
+
+ drawSpectrum();
+
+ if(now>=playbackEnd+0.1){
+  playing=false;
+  destroyTracks();
+
+  $('play').disabled=!loadedFiles.length;
+  $('stop').disabled=true;
+
+  $('status').textContent='Playback finished.';
+
+  animationFrame=null;
+  drawSpectrum();
+  return;
+ }
+
+ animationFrame=requestAnimationFrame(updatePlayback);
+}
+
+
+// ================================================
+// VISUALIZER
+// ================================================
+
+function drawSpectrum(){
+ const canvas=$('visualizer');
+ const ctx=canvas.getContext('2d');
+
+ const width=canvas.width;
+ const height=canvas.height;
+
+ ctx.clearRect(0,0,width,height);
+ ctx.fillStyle='#0d1119';
+ ctx.fillRect(0,0,width,height);
+
+ if(!loadedFiles.length)return;
+
+ const file=loadedFiles[0];
+
+ let frameIndex=0;
+
+ if(playing&&audioContext){
+  const elapsed=audioContext.currentTime-playbackStart;
+
+  frameIndex=Math.floor(
+   elapsed*file.sampleRate/file.hop
+  );
+
+  frameIndex=Math.max(
+   0,
+   Math.min(file.frameCount-1,frameIndex)
+  );
+ }
+
+ const offset=frameIndex*BIN_COUNT;
+ const frame=file.frameData;
+ const barWidth=width/BIN_COUNT;
+
+ for(let n=0;n<BIN_COUNT;n++){
+  const value=frame[offset+n]/255;
+  const barHeight=value*height;
+
+  ctx.fillStyle=
+   `hsl(${210-value*35},85%,${45+value*20}%)`;
+
+  ctx.fillRect(
+   n*barWidth,
+   height-barHeight,
+   Math.max(1,barWidth-1),
+   barHeight
+  );
+ }
+
+ ctx.strokeStyle='#30394b';
+ ctx.beginPath();
+ ctx.moveTo(0,height-1);
+ ctx.lineTo(width,height-1);
+ ctx.stroke();
+}
+
+
+// ================================================
+// CLEANUP
+// ================================================
+
+window.addEventListener('beforeunload',()=>{
+ stopPlayback();
+
+ if(audioContext){
+  audioContext.close();
+ }
+});
+
+updateFileList();
+drawSpectrum();
+
+</script>
+</body>
+</html>
